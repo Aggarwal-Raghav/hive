@@ -1,0 +1,82 @@
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one
+  or more contributor license agreements.  See the NOTICE file
+  distributed with this work for additional information
+  regarding copyright ownership.  The ASF licenses this file
+  to you under the Apache License, Version 2.0 (the
+  "License"); you may not use this file except in compliance
+  with the License.  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+-->
+  <!-- ====================================================================== -->
+  <!-- S3 + Credential Vending: Iceberg REST Client (HS2/Tez, NO static keys)  -->
+  <!-- ====================================================================== -->
+  <property>
+    <name>metastore.client.impl</name>
+    <value>org.apache.iceberg.hive.rest.catalog.client.HiveRESTCatalogClient</value>
+  </property>
+  <property>
+    <name>metastore.catalog.default</name>
+    <value>ice01</value>
+  </property>
+  <property>
+    <name>iceberg.catalog.ice01.type</name>
+    <value>rest</value>
+  </property>
+  <property>
+    <name>iceberg.catalog.ice01.uri</name>
+    <value>http://localhost:9001/iceberg</value>
+  </property>
+  <property>
+    <name>iceberg.catalog.ice01.rest.auth.type</name>
+    <value>simple</value>
+  </property>
+  <property>
+    <name>iceberg.catalog.ice01.header.x-actor-username</name>
+    <value>hive</value>
+  </property>
+  <property>
+    <name>iceberg.catalog.ice01.header.X-Iceberg-Access-Delegation</name>
+    <value>vended-credentials</value>
+  </property>
+  <property>
+    <name>iceberg.catalog.ice01.s3.endpoint</name>
+    <value>http://localhost:4566</value>
+  </property>
+  <property>
+    <name>iceberg.catalog.ice01.s3.path-style-access</name>
+    <value>true</value>
+  </property>
+  <property>
+    <name>iceberg.catalog.ice01.client.region</name>
+    <value>us-east-1</value>
+  </property>
+
+  <!-- Hadoop S3A wiring for HS2/Tez (credentials come from vended secrets) -->
+  <property>
+    <name>fs.s3.impl</name>
+    <value>org.apache.hadoop.fs.s3a.S3AFileSystem</value>
+  </property>
+  <property>
+    <name>fs.s3a.impl</name>
+    <value>org.apache.hadoop.fs.s3a.S3AFileSystem</value>
+  </property>
+  <property>
+    <name>fs.s3a.bucket.iceberg-vend.endpoint</name>
+    <value>http://localhost:4566</value>
+  </property>
+  <property>
+    <name>fs.s3a.bucket.iceberg-vend.path.style.access</name>
+    <value>true</value>
+  </property>
+  <property>
+    <name>fs.s3a.bucket.iceberg-vend.connection.ssl.enabled</name>
+    <value>false</value>
+  </property>

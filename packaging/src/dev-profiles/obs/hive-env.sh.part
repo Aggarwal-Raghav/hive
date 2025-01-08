@@ -1,0 +1,33 @@
+
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# --- Observability, JFR, GC Logging & JDWP (dev-obs) --------------------------
+OBS_JVM_OPTS="-XX:NativeMemoryTracking=summary \
+  -XX:StartFlightRecording=disk=true,dumponexit=true,filename=$HIVE_LOG_DIR/recording-${SERVICE}-%p-%t.jfr,maxsize=250M,maxage=1d,settings=profile \
+  -Xlog:gc*,gc+age=trace,safepoint:file=$HIVE_LOG_DIR/gc-${SERVICE}-%p-%t.log:time,uptimemillis,pid,level,tags:filecount=5,filesize=64M"
+  # -agentpath:$HOME/Desktop/software/async-profiler-4.4-macos/lib/libasyncProfiler.dylib=start,event=cpu,alloc=2m,file=$HIVE_LOG_DIR/${SERVICE}_profile.jfr
+
+case "$SERVICE" in
+  beeline)
+    export HADOOP_CLIENT_OPTS="$HADOOP_CLIENT_OPTS $OBS_JVM_OPTS -agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=5005"
+    ;;
+  metastore)
+    export HADOOP_CLIENT_OPTS="$HADOOP_CLIENT_OPTS $OBS_JVM_OPTS -agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=5006 -javaagent:$HIVE_HOME/lib/jmx_prometheus_javaagent-1.0.1.jar=8082:$HIVE_CONF_DIR/jmx_config.yaml"
+    ;;
+  hiveserver2)
+    export HADOOP_CLIENT_OPTS="$HADOOP_CLIENT_OPTS $OBS_JVM_OPTS -agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=5007 -javaagent:$HIVE_HOME/lib/jmx_prometheus_javaagent-1.0.1.jar=8081:$HIVE_CONF_DIR/jmx_config.yaml"
+    ;;
+esac

@@ -1,0 +1,85 @@
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one
+  or more contributor license agreements.  See the NOTICE file
+  distributed with this work for additional information
+  regarding copyright ownership.  The ASF licenses this file
+  to you under the Apache License, Version 2.0 (the
+  "License"); you may not use this file except in compliance
+  with the License.  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+-->
+<configuration>
+  <!-- ====================================================================== -->
+  <!-- HMS Iceberg REST Server + S3 Credential Vending (dev-s3-vend)           -->
+  <!-- Isolated in metastore-site.xml so HS2/Tez never see HMS static S3 keys  -->
+  <!-- ====================================================================== -->
+  <property>
+    <name>metastore.catalog.servlet.port</name>
+    <value>9001</value>
+  </property>
+  <property>
+    <name>metastore.iceberg.catalog.servlet.path</name>
+    <value>iceberg</value>
+  </property>
+  <property>
+    <name>metastore.catalog.servlet.auth</name>
+    <value>simple</value>
+  </property>
+
+  <property>
+    <name>metastore.iceberg.catalog.vended-credentials.enabled</name>
+    <value>true</value>
+  </property>
+  <property>
+    <name>metastore.catalog.vended-credentials.providers</name>
+    <value>my-s3</value>
+  </property>
+  <property>
+    <name>metastore.catalog.vended-credentials.providers.my-s3.class</name>
+    <value>org.apache.hadoop.hive.metastore.credential.s3.S3VendedCredentialProvider</value>
+  </property>
+  <property>
+    <name>metastore.catalog.vended-credentials.providers.my-s3.aws.role-arn</name>
+    <value>arn:aws:iam::000000000000:role/hive-vending-role</value>
+  </property>
+  <property>
+    <name>metastore.catalog.vended-credentials.providers.my-s3.aws.prefixes</name>
+    <value>iceberg-vend/</value>
+  </property>
+  <property>
+    <name>metastore.catalog.vended-credentials.providers.my-s3.aws.region</name>
+    <value>us-east-1</value>
+  </property>
+
+  <property>
+    <name>metastore.warehouse.dir</name>
+    <value>s3a://iceberg-vend/warehouse</value>
+  </property>
+  <property>
+    <name>fs.s3a.endpoint</name>
+    <value>http://localhost:4566</value>
+  </property>
+  <property>
+    <name>fs.s3a.path.style.access</name>
+    <value>true</value>
+  </property>
+  <property>
+    <name>fs.s3a.connection.ssl.enabled</name>
+    <value>false</value>
+  </property>
+  <property>
+    <name>fs.s3a.access.key</name>
+    <value>test</value>
+  </property>
+  <property>
+    <name>fs.s3a.secret.key</name>
+    <value>test</value>
+  </property>
+</configuration>
