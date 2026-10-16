@@ -20,13 +20,20 @@
 package org.apache.iceberg.rest;
 
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
+import java.util.function.Consumer;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.iceberg.BaseTable;
+import org.apache.iceberg.CatalogProperties;
 import org.apache.iceberg.DataFile;
 import org.apache.iceberg.DataFiles;
 import org.apache.iceberg.FileFormat;
@@ -39,12 +46,18 @@ import org.apache.iceberg.Transaction;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.CatalogTests;
 import org.apache.iceberg.catalog.Namespace;
+import org.apache.iceberg.catalog.SessionCatalog;
 import org.apache.iceberg.catalog.TableCommit;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.exceptions.BadRequestException;
 import org.apache.iceberg.exceptions.ForbiddenException;
 import org.apache.iceberg.exceptions.NoSuchTableException;
 import org.apache.iceberg.hadoop.HadoopFileIO;
 import org.apache.iceberg.rest.extension.MockHiveAuthorizer;
+import org.apache.iceberg.rest.responses.LoadTableResponse;
+import org.apache.iceberg.types.Types.IntegerType;
+import org.apache.iceberg.types.Types.NestedField;
+import org.apache.iceberg.types.Types.StringType;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -344,5 +357,236 @@ abstract class BaseRESTCatalogTests extends CatalogTests<RESTCatalog> {
     Assertions.assertThrows(NoSuchTableException.class, () -> catalog.loadTable(tableIdentifier));
     Assertions.assertTrue(Files.exists(victimFile), "purge must not delete files outside the table location");
     Assertions.assertFalse(Files.exists(ownedFile), "purge must delete files nested inside the table location");
+  }
+
+  /**
+   * Verifies end-to-end freshness-aware table loading through Jetty, GzipHandler, and RESTClient:
+   * consecutive loads send the cached ETag via If-None-Match and receive 304 Not Modified, and
+   * metadata commits invalidate the ETag and produce 200 OK followed by 304 on the next load.
+   */
+  @Test
+  void testFreshnessAwareTableLoading() throws Exception {
+    TableIdentifier ident = TableIdentifier.of("default", "freshness_test");
+    Schema schema = new Schema(NestedField.required(1, "id", IntegerType.get()));
+    List<LoadTableExchange> exchanges = new ArrayList<>();
+    try (RESTCatalog recordingCatalog =
+        createRecordingCatalog(getDefaultClientConfiguration(), exchanges, null)) {
+      Table created = recordingCatalog.createTable(ident, schema);
+      Assertions.assertNotNull(created);
+      // Table exists verification sends HEAD request and receives 204 No Content
+      Assertions.assertTrue(recordingCatalog.tableExists(ident));
+
+      // First load populates tableCache with the ETag from 200 OK
+      Table firstLoad = recordingCatalog.loadTable(ident);
+      Assertions.assertEquals(1, exchanges.size());
+      LoadTableExchange firstCall = exchanges.get(0);
+      Assertions.assertNull(firstCall.ifNoneMatch());
+      Assertions.assertNotNull(firstCall.responseETag());
+      Assertions.assertFalse(firstCall.notModified());
+
+      // Second load sends If-None-Match and receives 304 Not Modified
+      Table secondLoad = recordingCatalog.loadTable(ident);
+      Assertions.assertEquals(2, exchanges.size());
+      LoadTableExchange secondCall = exchanges.get(1);
+      Assertions.assertEquals(firstCall.responseETag(), secondCall.ifNoneMatch());
+      Assertions.assertEquals(firstCall.responseETag(), secondCall.responseETag());
+      Assertions.assertTrue(secondCall.notModified());
+      Assertions.assertEquals(1, secondLoad.schema().columns().size());
+
+      // Update table schema to trigger a new metadata commit and invalidate the ETag
+      firstLoad
+          .updateSchema()
+          .addColumn("name", StringType.get())
+          .commit();
+
+      // Load after commit receives 200 OK with the updated schema and a new ETag
+      Table refreshed = recordingCatalog.loadTable(ident);
+      Assertions.assertEquals(3, exchanges.size());
+      LoadTableExchange postCommitCall = exchanges.get(2);
+      Assertions.assertFalse(postCommitCall.notModified());
+      Assertions.assertNotNull(postCommitCall.responseETag());
+      Assertions.assertNotEquals(firstCall.responseETag(), postCommitCall.responseETag());
+      Assertions.assertEquals(2, refreshed.schema().columns().size());
+      Assertions.assertNotNull(refreshed.schema().findField("name"));
+
+      // Subsequent load sends the updated ETag and receives 304 Not Modified
+      Table cachedAgain = recordingCatalog.loadTable(ident);
+      Assertions.assertEquals(4, exchanges.size());
+      LoadTableExchange finalCall = exchanges.get(3);
+      Assertions.assertEquals(postCommitCall.responseETag(), finalCall.ifNoneMatch());
+      Assertions.assertEquals(postCommitCall.responseETag(), finalCall.responseETag());
+      Assertions.assertTrue(finalCall.notModified());
+      Assertions.assertEquals(2, cachedAgain.schema().columns().size());
+    }
+  }
+
+  /** Verifies that {@code snapshot-loading-mode=refs} uses a distinct ETag and gets its own 304. */
+  @Test
+  void testFreshnessAwareLoadingWithSnapshotModeRefs() throws Exception {
+    TableIdentifier ident = TableIdentifier.of("default", "freshness_refs_test");
+    catalog.createTable(ident, new Schema(NestedField.required(1, "id", IntegerType.get())));
+
+    List<LoadTableExchange> allExchanges = new ArrayList<>();
+    try (RESTCatalog allCatalog =
+        createRecordingCatalog(getDefaultClientConfiguration(), allExchanges, null)) {
+      allCatalog.loadTable(ident);
+    }
+
+    Map<String, String> refsConfig = new HashMap<>(getDefaultClientConfiguration());
+    refsConfig.put(
+        RESTCatalogProperties.SNAPSHOT_LOADING_MODE,
+        RESTCatalogProperties.SnapshotMode.REFS.name());
+    List<LoadTableExchange> refsExchanges = new ArrayList<>();
+    try (RESTCatalog refsCatalog = createRecordingCatalog(refsConfig, refsExchanges, null)) {
+      refsCatalog.loadTable(ident);
+      refsCatalog.loadTable(ident);
+    }
+
+    Assertions.assertEquals(1, allExchanges.size());
+    Assertions.assertEquals(2, refsExchanges.size());
+    Assertions.assertNotNull(allExchanges.get(0).responseETag());
+    Assertions.assertNotNull(refsExchanges.get(0).responseETag());
+    Assertions.assertNotEquals(
+        allExchanges.get(0).responseETag(), refsExchanges.get(0).responseETag());
+    Assertions.assertEquals(
+        refsExchanges.get(0).responseETag(), refsExchanges.get(1).responseETag());
+    Assertions.assertTrue(refsExchanges.get(1).notModified());
+  }
+
+  /**
+   * Verifies that {@code If-None-Match: *} yields {@code 400 Bad Request} for an existing table
+   * and {@code 404 No Such Table} for a missing table.
+   */
+  @Test
+  void testFreshnessAwareLoadingWithWildcardIfNoneMatch() throws Exception {
+    TableIdentifier ident = TableIdentifier.of("default", "freshness_wildcard_test");
+    catalog.createTable(ident, new Schema(NestedField.required(1, "id", IntegerType.get())));
+
+    try (RESTCatalog wildcardClient =
+        createRecordingCatalog(getDefaultClientConfiguration(), new ArrayList<>(), "*")) {
+      Assertions.assertThrows(BadRequestException.class, () -> wildcardClient.loadTable(ident));
+      catalog.dropTable(ident);
+      // Missing table must still yield 404 rather than 400 when If-None-Match is '*'
+      Assertions.assertThrows(NoSuchTableException.class, () -> wildcardClient.loadTable(ident));
+    }
+  }
+
+  /**
+   * Verifies end-to-end that authorization runs before ETag conditional evaluation: a denied user
+   * sending the current table ETag or wildcard {@code *} receives {@code 403 Forbidden} rather than
+   * {@code 304 Not Modified} or {@code 400 Bad Request}.
+   */
+  @Test
+  void testFreshnessAwareLoadingChecksPermissionBeforeETag() throws Exception {
+    Optional<Map<String, String>> deniedConfig = getPermissionTestClientConfiguration();
+    if (deniedConfig.isEmpty()) {
+      return;
+    }
+
+    Namespace db = Namespace.of("etag_permission_test_db");
+    TableIdentifier table = TableIdentifier.of(db, "test_table");
+    List<LoadTableExchange> authorizedExchanges = new ArrayList<>();
+    try {
+      String currentETag;
+      try (RESTCatalog authorizedClient =
+          createRecordingCatalog(getDefaultClientConfiguration(), authorizedExchanges, null)) {
+        authorizedClient.createNamespace(db);
+        authorizedClient.createTable(
+            table, new Schema(NestedField.required(1, "id", IntegerType.get())));
+        authorizedClient.loadTable(table);
+        Assertions.assertEquals(1, authorizedExchanges.size());
+        currentETag = authorizedExchanges.get(0).responseETag();
+        Assertions.assertNotNull(currentETag);
+      }
+
+      try (RESTCatalog deniedWithETag =
+          createRecordingCatalog(deniedConfig.get(), new ArrayList<>(), currentETag)) {
+        Assertions.assertThrows(ForbiddenException.class, () -> deniedWithETag.loadTable(table));
+      }
+
+      try (RESTCatalog deniedWithWildcard =
+          createRecordingCatalog(deniedConfig.get(), new ArrayList<>(), "*")) {
+        Assertions.assertThrows(ForbiddenException.class, () -> deniedWithWildcard.loadTable(table));
+      }
+    } finally {
+      if (catalog.tableExists(table)) {
+        catalog.dropTable(table);
+      }
+      if (catalog.namespaceExists(db)) {
+        catalog.dropNamespace(db);
+      }
+    }
+  }
+
+  private record LoadTableExchange(String ifNoneMatch, String responseETag, boolean notModified) {}
+
+  private static RESTCatalog createRecordingCatalog(
+      Map<String, String> properties,
+      List<LoadTableExchange> exchanges,
+      String forcedIfNoneMatch) {
+    RESTCatalog restCatalog =
+        new RESTCatalog(
+            SessionCatalog.SessionContext.createEmpty(),
+            config ->
+                wrapRestClient(
+                    HTTPClient.builder(config)
+                        .uri(config.get(CatalogProperties.URI))
+                        .withHeaders(RESTUtil.configHeaders(config))
+                        .build(),
+                    exchanges,
+                    forcedIfNoneMatch));
+    restCatalog.initialize("hms-rest", properties);
+    return restCatalog;
+  }
+
+  private static RESTClient wrapRestClient(
+      RESTClient delegate, List<LoadTableExchange> exchanges, String forcedIfNoneMatch) {
+    return (RESTClient)
+        Proxy.newProxyInstance(
+            RESTClient.class.getClassLoader(),
+            new Class<?>[] {RESTClient.class},
+            (proxy, method, args) -> {
+              try {
+                if ("withAuthSession".equals(method.getName())) {
+                  RESTClient sessionClient = (RESTClient) method.invoke(delegate, args);
+                  return wrapRestClient(sessionClient, exchanges, forcedIfNoneMatch);
+                }
+                if ("get".equals(method.getName())
+                    && args != null
+                    && args.length == 6
+                    && args[2] == LoadTableResponse.class
+                    && args[3] instanceof Map<?, ?> rawHeaders) {
+                  Map<String, String> reqHeaders = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+                  rawHeaders.forEach((k, v) -> reqHeaders.put(String.valueOf(k), String.valueOf(v)));
+                  if (forcedIfNoneMatch != null) {
+                    reqHeaders.put("If-None-Match", forcedIfNoneMatch);
+                  }
+                  Map<String, String> respHeaders = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+                  @SuppressWarnings("unchecked")
+                  Consumer<Map<String, String>> origConsumer =
+                      (Consumer<Map<String, String>>) args[5];
+                  Consumer<Map<String, String>> teeConsumer =
+                      headers -> {
+                        respHeaders.putAll(headers);
+                        if (origConsumer != null) {
+                          origConsumer.accept(headers);
+                        }
+                      };
+                  Object[] modifiedArgs = args.clone();
+                  modifiedArgs[3] = reqHeaders;
+                  modifiedArgs[5] = teeConsumer;
+                  Object result = method.invoke(delegate, modifiedArgs);
+                  exchanges.add(
+                      new LoadTableExchange(
+                          reqHeaders.get("If-None-Match"),
+                          respHeaders.get("ETag"),
+                          result == null));
+                  return result;
+                }
+                return method.invoke(delegate, args);
+              } catch (InvocationTargetException e) {
+                throw e.getCause();
+              }
+            });
   }
 }
