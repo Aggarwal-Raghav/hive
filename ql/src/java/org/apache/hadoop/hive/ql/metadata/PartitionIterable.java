@@ -185,12 +185,22 @@ public class PartitionIterable implements Iterable<Partition> {
 
   public PartitionIterable(Hive db, GetPartitionsRequest getPartitionsRequest, int batchSize)
       throws HiveException {
+    this(db, getPartitionsRequest,
+        db.getTable(getPartitionsRequest.getDbName(), getPartitionsRequest.getTblName()), batchSize);
+  }
+
+  /**
+   * Streams partitions matching a projection request using a Table the caller already loaded,
+   * skipping a duplicate getTable lookup.
+   */
+  public PartitionIterable(Hive db, GetPartitionsRequest getPartitionsRequest, Table table, int batchSize)
+      throws HiveException {
     if (batchSize < 1) {
       throw new HiveException("Invalid batch size for partition iterable. Please use a batch size greater than 0");
     }
     this.currType = Type.LAZY_FETCH_PARTITIONS;
     this.db = db;
-    this.table = db.getTable(getPartitionsRequest.getDbName(), getPartitionsRequest.getTblName());
+    this.table = table;
     this.batchSize = batchSize;
     this.getPartitionsRequest = getPartitionsRequest;
     List<String> pVals = null;
